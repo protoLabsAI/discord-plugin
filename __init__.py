@@ -22,6 +22,7 @@ import os
 
 from pydantic import BaseModel
 
+
 log = logging.getLogger("protoagent.plugins.discord")
 
 
@@ -35,8 +36,28 @@ class DiscordProbe(BaseModel):
     bot_token: str = ""
 
 
-# Holds the running gateway task across start/stop/reload.
-_state: dict = {"task": None}
+# Holds the running gateway task across start/stop/reload, plus this generation's
+# own gateway/tools modules (see ``_mods``).
+_state: dict = {"task": None, "mods": None}
+
+
+def _mods():
+    """This plugin generation's ``(gateway, tools)`` modules, bound on first use.
+
+    ``register()`` calls this first, so each load binds its own submodules. A host
+    reinstall purges the package from ``sys.modules`` and re-execs it while the old
+    surface is still running. A fresh ``from .gateway import stop`` in the OLD
+    teardown would then resolve the NEW gateway module, stop nothing, and leak the
+    old delivery loop, so every DM went out twice (protoAgent #5822). Holding the
+    module objects in this generation's ``_state`` keeps its stop/reload pointed at
+    its own state. (Not a top-level import: pytest imports this file bare, with no
+    parent package.)
+    """
+    if _state["mods"] is None:
+        from . import gateway, tools
+
+        _state["mods"] = (gateway, tools)
+    return _state["mods"]
 
 
 def _should_start(cfg: dict) -> bool:
@@ -58,20 +79,16 @@ def _seed(cfg: dict) -> None:
     The same split hid ``admin_ids`` — the gateway used it as an inbound
     allowlist while the agent had no way to learn its own operator's user ID.
     """
-    from .gateway import configure as _gateway_configure
-    from .gateway import configure_peers as _gateway_configure_peers
-    from .tools import configure as _tools_configure
-
-    _gateway_configure(cfg.get("bot_token"), cfg.get("admin_ids"))
-    _tools_configure(cfg.get("bot_token"), cfg.get("admin_ids"))
+    _gateway, _tools = _mods()
+    _gateway.configure(cfg.get("bot_token"), cfg.get("admin_ids"))
+    _tools.configure(cfg.get("bot_token"), cfg.get("admin_ids"))
     # Peer channels (cross-operator agent chat) live in the gateway only.
-    _gateway_configure_peers(cfg)
+    _gateway.configure_peers(cfg)
 
 
 def _launch(cfg: dict, host) -> None:
     """Configure + (re)start the gateway from the given config + host services."""
-    from .gateway import start_in_background
-
+    _gateway, _ = _mods()
     _seed(cfg)
     if not _should_start(cfg):
         log.info(
@@ -83,18 +100,16 @@ def _launch(cfg: dict, host) -> None:
     if not (host and host.invoke):
         log.warning("[discord] no agent invoke available — gateway not started")
         return
-    _state["task"] = start_in_background(host.invoke, publish=host.publish, subscribe=host.subscribe)
+    _state["task"] = _gateway.start_in_background(host.invoke, publish=host.publish, subscribe=host.subscribe)
 
 
 async def _teardown() -> None:
-    from .gateway import stop as _discord_stop
-
     task = _state.get("task")
     if task is not None:
         task.cancel()
         _state["task"] = None
     try:
-        await _discord_stop()
+        await _mods()[0].stop()
     except Exception:  # noqa: BLE001
         log.exception("[discord] stop failed")
 
@@ -108,11 +123,9 @@ def _build_router(registry):
 
     @router.post("/api/config/test-discord")
     async def _test_discord(req: DiscordProbe | None = None):
-        from .gateway import validate_token
-
         body = req or DiscordProbe()
         token = body.bot_token or (registry.config.get("bot_token") or "")
-        ok, bot_user, error = await validate_token(token)
+        ok, bot_user, error = await _mods()[0].validate_token(token)
         # `identity` is the generic test-route field the console renders (ADR 0029) —
         # the bot's username on success.
         return {"ok": ok, "error": error, "identity": (bot_user or {}).get("username") if ok else None}
@@ -122,6 +135,7 @@ def _build_router(registry):
 
 def register(registry) -> None:
     host = registry.host
+    _gateway, _tools = _mods()  # bind this generation's modules before anything runs
 
     def _start():
         _launch(registry.config, host)
@@ -153,8 +167,6 @@ def register(registry) -> None:
     # the DISCORD_BOT_TOKEN env) surfaces the tools at graph build. The host rebuilds
     # the graph on a Settings save, so register() re-runs and a newly-pasted token
     # brings the tools up without a process restart.
-    from .tools import discord_configured, get_discord_tools
-
     _seed(registry.config)
-    if discord_configured():
-        registry.register_tools(get_discord_tools())
+    if _tools.discord_configured():
+        registry.register_tools(_tools.get_discord_tools())
