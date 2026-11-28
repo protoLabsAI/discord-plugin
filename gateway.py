@@ -1003,10 +1003,22 @@ def start_in_background(
             _peer_max_turns,
             _peer_fence(),
         )
+    # One delivery loop per gateway generation: a second subscriber means every
+    # reactive message is DM'd twice (protoAgent #5822).
+    if _delivery_task is not None and not _delivery_task.done():
+        _delivery_task.cancel()
+    _delivery_task = None
     if subscribe is not None:
         _delivery_task = asyncio.create_task(_delivery_loop(subscribe))
     log.info("[discord] starting gateway listener")
-    return asyncio.create_task(_run_gateway())
+    gateway_task = asyncio.create_task(_run_gateway())
+    if _delivery_task is not None:
+        # The host stops a surface by cancelling the task it was handed — this one.
+        # Tie the delivery loop to it so a host-side cancel (or a stop() that resolved
+        # the wrong module generation) can't leave the loop subscribed on its own.
+        delivery = _delivery_task
+        gateway_task.add_done_callback(lambda _t: delivery.cancel())
+    return gateway_task
 
 
 async def stop() -> None:
