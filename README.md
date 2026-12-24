@@ -19,9 +19,18 @@ python -m server plugin install https://github.com/protoLabsAI/discord-plugin
 Install ≠ enable ≠ trust — it ships **disabled**. Enable it, then set a bot token:
 
 1. **Enable:** `plugins: { enabled: [discord] }` (or the Settings → Plugins toggle).
-2. **Configure:** System → Settings → **Discord** → paste a bot token (Developer
-   Portal → your app → Bot → Reset Token), optionally restrict `admin_ids`, and
-   hit **Test connection**. Saving reconnects the gateway live.
+2. **Set up the bot** in the Discord Developer Portal → your app:
+   - **Bot → Privileged Gateway Intents:** turn on **Message Content Intent**.
+     The plugin requests it, and Discord refuses the connection without it.
+   - **OAuth2 → URL Generator:** pick the `bot` scope and the permissions to view
+     channels, send messages (also in threads), create public threads, read
+     message history and add reactions. Open the generated URL to invite the bot.
+3. **Configure:** System → Settings → **Discord**:
+   - **Add your own user ID to `admin_ids` first.** An empty list means anyone who
+     can message the bot can use the agent and its tools. (To copy your ID, turn
+     on Developer Mode in Discord, then right-click your name → Copy User ID.)
+   - Paste the bot token (Developer Portal → your app → Bot → Reset Token) and hit
+     **Test connection**. Saving reconnects the gateway live.
 
 The bot token is stored in `secrets.yaml` (never tracked YAML). `DISCORD_BOT_TOKEN`
 / `DISCORD_ADMIN_IDS` remain env fallbacks for Docker/headless deploys.
